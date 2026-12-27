@@ -1,13 +1,17 @@
 // Hamster Hour: serves the website and the game, and sells skin packs through Stripe Checkout.
 // No database: Stripe keeps every order, and this server asks Stripe who has paid.
 // Settings come from environment variables, never from this file:
-//   STRIPE_SECRET_KEY  from the Stripe dashboard (sk_test_... while testing, sk_live_... for real sales)
+//   STRIPE_SECRET_KEY      a limited key (rk_test_... while testing, rk_live_... for real sales). It needs only:
+//                          Checkout Sessions write, PaymentIntents write, Charges read
+//   STRIPE_WEBHOOK_SECRET  the signing secret (whsec_...) of the webhook pointing at /api/stripe-webhook
 //   SITE_URL           where the site lives, such as https://hamsterhour.example (Render fills this in by itself)
 //   SUPPORT_EMAIL      shown to buyers
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
 
 const PORT = +process.env.PORT || 3000;
 const KEY = process.env.STRIPE_SECRET_KEY || '';
+const HOOK = process.env.STRIPE_WEBHOOK_SECRET || '';
+const API_VERSION = '2026-12-16.endive';
 const SITE = (process.env.SITE_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:' + PORT).replace(/\/+$/, '');
 const SUPPORT = process.env.SUPPORT_EMAIL || '';
 const STRIPE = process.env.STRIPE_API || 'https://api.stripe.com';
@@ -22,7 +26,7 @@ async function stripe(method, route, params) {
   const body = new URLSearchParams(params || {}).toString();
   const res = await fetch(STRIPE + '/v1' + route + (method === 'GET' && body ? '?' + body : ''), {
     method,
-    headers: {Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/x-www-form-urlencoded'},
+    headers: {Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/x-www-form-urlencoded', 'Stripe-Version': API_VERSION},
     body: method === 'POST' ? body : undefined,
     signal: AbortSignal.timeout(15000)
   });
@@ -49,7 +53,7 @@ function describe(pi) {
   const m = pi && pi.metadata || {}, pack = packs.find(p => p.id === m.pack), ch = pi && pi.latest_charge;
   if (!m.code || !m.skins) throw new Problem(404, 'We could not find that order.');
   if (pi.status !== 'succeeded') return {state: 'pending'};
-  if (ch && (ch.refunded || ch.disputed)) return {state: 'refunded'};
+  if (ch && (ch.refunded || (ch.disputed && m.dispute !== 'won'))) return {state: 'refunded'};
   return {state: 'paid', code: m.code, name: pack ? pack.name : 'Skin pack', skins: m.skins.split(',')};
 }
 
@@ -64,6 +68,11 @@ const api = {
     if (!p) throw new Problem(400, 'That pack is not for sale.');
     const code = newCode(), o = {
       mode: 'payment',
+      integration_identifier: 'hosted_web_0001',
+      origin_context: 'web',
+      'branding_settings[display_name]': 'Hamster Hour',
+      // No loans or crypto for a small game that children may play
+      ...Object.fromEntries(['klarna', 'affirm', 'afterpay_clearpay', 'crypto'].map((t, i) => [`excluded_payment_method_types[${i}]`, t])),
       success_url: SITE + '/?order={CHECKOUT_SESSION_ID}#shop',
       cancel_url: SITE + '/#shop',
       'line_items[0][quantity]': 1,
@@ -108,6 +117,33 @@ const api = {
   }
 };
 
+// Stripe calls this when something happens to a payment, even if the buyer closed the tab.
+// Only messages signed with STRIPE_WEBHOOK_SECRET in the last five minutes are believed.
+function verified(raw, header) {
+  const parts = String(header || '').split(',').map(x => x.split('=')), t = (parts.find(p => p[0] === 't') || [])[1];
+  if (!t || !(Math.abs(Date.now() / 1000 - t) < 300)) return false;
+  const want = crypto.createHmac('sha256', HOOK).update(t + '.').update(raw).digest();
+  return parts.some(([k, v]) => { if (k !== 'v1') return false; const got = Buffer.from(v || '', 'hex'); return got.length === want.length && crypto.timingSafeEqual(got, want); });
+}
+const idOf = x => x && typeof x === 'object' ? x.id : x;
+async function webhook(raw, header) {
+  if (!HOOK || !KEY) throw new Problem(503, 'Webhook not set up.');
+  if (!verified(raw, header)) throw new Problem(400, 'Bad signature.');
+  const e = JSON.parse(raw), o = e.data.object, pi = idOf(o.payment_intent);
+  // Marks one of our own orders. Safe to repeat, since Stripe can send an event twice.
+  const mark = async (k, v) => {
+    if (!pi) return;
+    const p = await stripe('GET', '/payment_intents/' + pi);
+    if (p.metadata && p.metadata.code && p.metadata[k] !== v) await stripe('POST', '/payment_intents/' + pi, {[`metadata[${k}]`]: v});
+  };
+  if (e.type === 'checkout.session.completed' || e.type === 'checkout.session.async_payment_succeeded') {
+    if (o.payment_status !== 'unpaid') { await mark('order', 'confirmed'); console.log('Order confirmed', pi); }
+  } else if (e.type === 'checkout.session.async_payment_failed') console.log('Payment failed', pi);
+  else if (e.type === 'charge.dispute.created') console.log('Dispute opened, skins locked', pi);
+  else if (e.type === 'charge.dispute.closed') await mark('dispute', o.status === 'won' ? 'won' : 'lost');
+  return {received: true};
+}
+
 // A simple limit on how often one visitor can use the shop
 const hits = new Map();
 setInterval(() => hits.clear(), 60000).unref();
@@ -117,19 +153,25 @@ const limited = req => {
   return n > 40;
 };
 
-const readBody = req => new Promise((ok, no) => {
-  let s = '';
-  req.on('data', c => { s += c; if (s.length > 4000) { no(new Problem(413, 'Too much data.')); req.destroy(); } });
-  req.on('end', () => { try { const j = JSON.parse(s || '{}'); ok(j && typeof j === 'object' ? j : {}); } catch { no(new Problem(400, 'Bad request.')); } });
+const readRaw = (req, max) => new Promise((ok, no) => {
+  const a = []; let n = 0;
+  req.on('data', c => { a.push(c); n += c.length; if (n > max) { no(new Problem(413, 'Too much data.')); req.destroy(); } });
+  req.on('end', () => ok(Buffer.concat(a)));
   req.on('error', no);
 });
+const readBody = async req => { try { const j = JSON.parse(await readRaw(req, 4000) || '{}'); return j && typeof j === 'object' ? j : {}; } catch (e) { throw e instanceof Problem ? e : new Problem(400, 'Bad request.'); } };
+
+// The pages may only load what they really use
+const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 const server = http.createServer(async (req, res) => {
   const send = (status, data) => { res.writeHead(status, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'}); res.end(JSON.stringify(data)); };
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Content-Security-Policy', CSP);
   try {
     const url = new URL(req.url, 'http://x');
+    if (req.method === 'POST' && url.pathname === '/api/stripe-webhook') return send(200, await webhook(await readRaw(req, 1e6), req.headers['stripe-signature']));
     if (url.pathname.startsWith('/api/')) {
       const run = api[req.method + ' ' + url.pathname];
       if (!run) throw new Problem(404, 'Not found.');
@@ -150,4 +192,5 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) send(e.status || (e instanceof URIError ? 400 : 502), {error: e.status ? e.message : 'Something went wrong. Please try again.'});
   }
 });
-server.listen(PORT, () => console.log(`Hamster Hour is running at ${SITE}. Shop ${KEY ? 'open' + (/_test_/.test(KEY) ? ' in test mode' : '') : 'closed: no STRIPE_SECRET_KEY'}.`));
+server.listen(PORT, () => console.log(`Hamster Hour is running at ${SITE}. Shop ${KEY ? 'open' + (/_test_/.test(KEY) ? ' in test mode' : '') : 'closed: no STRIPE_SECRET_KEY'}.${KEY && !HOOK ? ' Set STRIPE_WEBHOOK_SECRET before selling for real.' : ''}`));
+if (/^sk_/.test(KEY)) console.warn('This is a full-access Stripe key. A limited key (rk_...) is safer.');
