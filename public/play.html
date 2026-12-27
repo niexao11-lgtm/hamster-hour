@@ -131,7 +131,7 @@ const angd=(a,b)=>{let d=(b-a)%(2*PI);if(d>PI)d-=2*PI;if(d<-PI)d+=2*PI;return d}
 const touch=matchMedia('(pointer:coarse)').matches; if(touch)document.body.classList.add('touch');
 
 /* ───────── renderer and film pass ───────── */
-const rend=new T.WebGLRenderer({canvas:$('c'),powerPreference:'high-performance'});
+let rend;try{rend=new T.WebGLRenderer({canvas:$('c'),powerPreference:'high-performance'})}catch(e){$('intro').textContent='This browser can\'t show 3D graphics, so the game can\'t start. Turn on hardware acceleration in your browser settings, or try another browser or device.';for(const i of['maps','diff','go','open','hbtn'])$(i).hidden=true;throw e}
 rend.shadowMap.enabled=true; rend.shadowMap.type=T.PCFSoftShadowMap;
 const gl2=rend.capabilities.isWebGL2, scene=new T.Scene(), cam=new T.PerspectiveCamera(74,1,.06,170);
 scene.background=new T.Color(0x010205); scene.fog=new T.FogExp2(0x010207,.036);
