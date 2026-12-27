@@ -61,6 +61,7 @@ Edit `packs.json` and restart. `cents` is the price: 299 means $2.99.
 
 ## Good to know
 
+- Checkout uses Stripe Managed Payments, so Stripe handles sales tax, fraud and disputes. It must be switched on in the live account too (Settings > Managed Payments), or live checkout will fail.
 - Orders live in Stripe, so there is no database to run or back up.
 - Code lookup uses Stripe Search, which can take about a minute to see a new payment and is not available to businesses in India. The buyer's own browser unlocks straight away.
 - The game runs in the player's browser, so a determined cheater could unlock skins without paying. Nobody can change a price or get a real code without paying.

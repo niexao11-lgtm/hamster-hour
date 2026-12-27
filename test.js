@@ -32,6 +32,7 @@ if (require.main === module) fake.listen(4010, async () => {
     let [s, j] = await get('/api/shop'); assert(s === 200 && j.open && j.test && j.packs.length === 4);
     [s, j] = await post('/api/checkout', {pack: 'dark', cents: 1}); assert.equal(s, 200); const id = j.id;
     assert.equal(posted[0]['line_items[0][price_data][unit_amount]'], '299', 'price must come from the server');
+    assert(posted[0]['managed_payments[enabled]'] === 'true' && posted[0]['line_items[0][price_data][product_data][tax_code]'] && !Object.keys(posted[0]).some(k => k.startsWith('excluded_')), 'Managed Payments rules');
     [s] = await post('/api/checkout', {pack: 'nope'}); assert.equal(s, 400);
     [s, j] = await get('/api/order?id=' + id); assert(j.state === 'open' && !j.code, 'nothing before paying');
     const secret = sessions[id].payment_intent.metadata.code, d = n => 'device' + String(n).padStart(4, 'a').replace(/\d/g, x => 'abcdefghij'[x]);

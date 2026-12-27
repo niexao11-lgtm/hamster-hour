@@ -71,8 +71,9 @@ const api = {
       integration_identifier: 'hosted_web_0001',
       origin_context: 'web',
       'branding_settings[display_name]': 'Hamster Hour',
-      // No loans or crypto for a small game that children may play
-      ...Object.fromEntries(['klarna', 'affirm', 'afterpay_clearpay', 'crypto'].map((t, i) => [`excluded_payment_method_types[${i}]`, t])),
+      // Stripe is the seller of record: it works out sales tax, handles fraud and disputes, and emails receipts
+      'managed_payments[enabled]': true,
+      'line_items[0][price_data][product_data][tax_code]': 'txcd_10201000',
       success_url: SITE + '/?order={CHECKOUT_SESSION_ID}#shop',
       cancel_url: SITE + '/#shop',
       'line_items[0][quantity]': 1,
