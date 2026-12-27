@@ -1,0 +1,9 @@
+{
+  "currency": "usd",
+  "packs": [
+    {"id": "dark", "name": "After Dark pack", "text": "Bones, Count Nibbles and Her Kitten, ready to wear.", "cents": 299, "skins": ["bones", "count", "kitten"]},
+    {"id": "lights", "name": "Strange Lights pack", "text": "Stardust, Cinder and Wisp. None of them helps you hide.", "cents": 299, "skins": ["stardust", "cinder", "wisp"]},
+    {"id": "showoff", "name": "Show-off pack", "text": "Solid Gold and Night Stream, for hamsters with an audience.", "cents": 299, "skins": ["gold", "streamer"]},
+    {"id": "all", "name": "The whole cage", "text": "All three packs together, eight hamsters in all.", "cents": 599, "skins": ["bones", "count", "kitten", "stardust", "cinder", "wisp", "gold", "streamer"]}
+  ]
+}
